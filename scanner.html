@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Сканер карт — Ательер</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #fbf7f1);
+      --text: var(--tg-theme-text-color, #2b1d14);
+      --hint: var(--tg-theme-hint-color, #8a7a6d);
+      --button: var(--tg-theme-button-color, #6b4226);
+      --button-text: var(--tg-theme-button-text-color, #ffffff);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    main { min-height: 100%; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 18px; padding: 32px 24px; text-align: center; }
+    .cup { font-size: 56px; line-height: 1; }
+    h1 { margin: 0; font-size: 22px; font-weight: 650; }
+    p { margin: 0; color: var(--hint); max-width: 320px; }
+    p.error { color: #c0392b; }
+    button { appearance: none; border: 0; border-radius: 14px; padding: 16px 28px; width: 100%;
+      max-width: 320px; font: inherit; font-weight: 600; background: var(--button);
+      color: var(--button-text); cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="cup">☕</div>
+    <h1>Сканер карт «Ательер»</h1>
+    <p id="status">Наведите камеру на QR-код гостя.</p>
+    <button id="scan" type="button">📷 Сканировать</button>
+  </main>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const statusEl = document.getElementById("status");
+    const button = document.getElementById("scan");
+    let sent = false;
+
+    function show(text, isError) {
+      statusEl.textContent = text;
+      statusEl.className = isError ? "error" : "";
+    }
+
+    // QR гостя — ссылка https://t.me/<бот>?start=c_<код>
+    function extractCode(text) {
+      const m = String(text || "").match(/start=c_([A-Za-z0-9_-]+)/);
+      return m ? m[1] : null;
+    }
+
+    function scan() {
+      if (!tg || !tg.initData) {
+        show("Откройте сканер кнопкой «📷 Сканировать» в боте.", true);
+        return;
+      }
+      if (!tg.isVersionAtLeast("6.4")) {
+        show("Обновите Telegram — сканер работает с версии 6.4.", true);
+        return;
+      }
+      tg.showScanQrPopup({ text: "Наведите камеру на QR-код гостя" }, function (text) {
+        const code = extractCode(text);
+        if (!code) {
+          if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("error");
+          show("Это не карта гостя «Ательер». Попробуйте ещё раз.", true);
+          return true;
+        }
+        if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+        sent = true;
+        tg.closeScanQrPopup();
+        show("Код получен, ставим штамп…");
+        tg.sendData("c_" + code); // бот получит код, сканер закроется
+        return true;
+      });
+    }
+
+    button.addEventListener("click", scan);
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.onEvent("scanQrPopupClosed", function () {
+        if (!sent) show("Сканер закрыт. Нажмите «Сканировать», чтобы попробовать снова.");
+      });
+      scan();
+    } else {
+      show("Эта страница открывается из бота кофейни.", true);
+    }
+  </script>
+</body>
+</html>
