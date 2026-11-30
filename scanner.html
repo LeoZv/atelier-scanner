@@ -26,6 +26,7 @@
     button, input { font: inherit; width: 100%; max-width: 330px; border-radius: 14px; }
     button { appearance: none; border: 0; padding: 15px 24px; font-weight: 600;
       background: var(--button); color: var(--button-text); cursor: pointer; }
+    button.secondary { background: var(--field); color: var(--text); padding: 11px 18px; font-size: 14px; }
     button:disabled { opacity: .5; cursor: default; }
     form { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%;
       margin-top: 8px; }
@@ -34,31 +35,101 @@
       text-align: center; font-size: 24px; letter-spacing: 4px; outline: none; }
     input:focus { box-shadow: 0 0 0 2px var(--button); }
     [hidden] { display: none !important; }
-    small { color: var(--hint); font-size: 12px; opacity: .7; }
+    details { width: 100%; max-width: 330px; color: var(--hint); font-size: 12px; }
+    summary { cursor: pointer; opacity: .75; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    details[open] summary { margin-bottom: 8px; }
+    pre { text-align: left; white-space: pre-wrap; word-break: break-word; margin: 0 0 10px;
+      padding: 10px 12px; border-radius: 10px; background: var(--field); color: var(--text);
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
   </style>
 </head>
 <body>
   <main>
     <div class="cup">☕</div>
     <h1>Сканер карт «Ательер»</h1>
-    <p id="status">Наведите камеру на QR-код гостя.</p>
+    <p id="status">Открываем камеру…</p>
     <button id="scan" type="button" hidden>📷 Сканировать</button>
     <form id="manual" autocomplete="off">
       <label for="code">Или введите 6 цифр «Код вручную» с карты гостя</label>
       <input id="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456">
       <button id="send" type="submit">Поставить штамп</button>
     </form>
-    <small id="env"></small>
+    <details id="debug">
+      <summary id="env">Диагностика</summary>
+      <pre id="debugText"></pre>
+      <button id="sendDiag" class="secondary" type="button">📤 Отправить диагностику боту</button>
+    </details>
   </main>
   <script>
+    const PAGE_VERSION = "3";
+    // Клиенты Telegram без камеры-сканера. Остальным (iOS, Android и любым новым)
+    // пробуем открыть камеру — если не выйдет, покажем причину.
+    const DESKTOP = ["tdesktop", "macos", "web", "weba", "webk", "unigram"];
+
     const tg = window.Telegram && window.Telegram.WebApp;
     const statusEl = document.getElementById("status");
     const scanBtn = document.getElementById("scan");
     const form = document.getElementById("manual");
     const input = document.getElementById("code");
-    // Камера-сканер Telegram есть только в приложениях для телефона.
-    const MOBILE = ["ios", "android", "android_x"];
+    const debugText = document.getElementById("debugText");
+    const t0 = Date.now();
+    const events = [];
+    let mode = "?";
+    let reason = "";
     let sent = false;
+
+    // ----------------------------------------------------------- журнал событий
+
+    function note(message) {
+      const line = ((Date.now() - t0) / 1000).toFixed(1) + "s " + message;
+      events.push(line);
+      if (events.length > 40) events.shift();
+      console.log("[scanner]", line);
+      renderDebug();
+    }
+
+    window.addEventListener("error", function (e) { note("JS error: " + e.message); });
+
+    function hashKeys() {
+      // Только имена параметров, которые передал Telegram (без значений — там данные пользователя).
+      try {
+        return Array.from(new URLSearchParams(location.hash.slice(1)).keys());
+      } catch (e) { return []; }
+    }
+
+    function diag(maxEvents) {
+      return {
+        page: PAGE_VERSION,
+        mode: mode,
+        reason: reason,
+        platform: tg ? tg.platform : null,
+        version: tg ? tg.version : null,
+        canScanApi: tg ? tg.isVersionAtLeast("6.4") : false,
+        initData: tg ? (tg.initData || "").length : -1,
+        proxy: typeof window.TelegramWebviewProxy !== "undefined",
+        hashKeys: hashKeys(),
+        ua: navigator.userAgent.slice(0, 180),
+        events: events.slice(-(maxEvents || 15)),
+      };
+    }
+
+    function renderDebug() {
+      if (debugText) debugText.textContent = JSON.stringify(diag(40), null, 2);
+    }
+
+    // sendData принимает до 4096 байт — при необходимости укорачиваем журнал.
+    function packPayload(obj) {
+      for (let n = 15; n >= 0; n -= 5) {
+        obj.diag = diag(n);
+        const text = JSON.stringify(obj);
+        if (new Blob([text]).size <= 4000) return text;
+      }
+      delete obj.diag;
+      return JSON.stringify(obj);
+    }
+
+    // ----------------------------------------------------------- интерфейс
 
     function show(text, isError) {
       statusEl.textContent = text;
@@ -75,15 +146,24 @@
       return m ? m[1] : null;
     }
 
-    function send(payload, note) {
+    function send(obj, note_text) {
       sent = true;
-      show(note);
-      tg.sendData(payload); // бот получит код, окно сканера закроется
+      show(note_text);
+      note("sendData " + Object.keys(obj).join("+"));
+      try {
+        tg.sendData(packPayload(obj)); // бот получит данные, окно закроется
+      } catch (e) {
+        sent = false;
+        note("sendData error: " + (e && e.message || e));
+        show("Не удалось отправить боту: " + (e && e.message || e), true);
+      }
     }
 
     function scan() {
+      note("showScanQrPopup: запрос");
       try {
         tg.showScanQrPopup({ text: "Наведите камеру на QR-код гостя" }, function (text) {
+          note("QR прочитан: " + String(text).slice(0, 60));
           const code = extractCode(text);
           if (!code) {
             haptic("error");
@@ -92,11 +172,19 @@
           }
           haptic("success");
           tg.closeScanQrPopup();
-          send("c_" + code, "Код получен, ставим штамп…");
+          send({ code: "c_" + code }, "Код получен, ставим штамп…");
           return true;
         });
+        show("Наведите камеру на QR-код гостя.");
       } catch (e) {
-        show("Камера не открылась (" + (e && e.message || e) + "). Введите 6 цифр ниже.", true);
+        const msg = e && e.message || String(e);
+        note("showScanQrPopup error: " + msg);
+        if (msg === "WebAppMethodUnsupported") {
+          show("Этот Telegram (версия " + tg.version + ") не умеет открывать камеру. " +
+               "Обновите приложение или введите 6 цифр ниже.", true);
+        } else {
+          show("Камера не открылась: " + msg + ". Введите 6 цифр ниже.", true);
+        }
       }
     }
 
@@ -109,31 +197,66 @@
         input.focus();
         return;
       }
-      send(digits, "Отправляем код…");
+      send({ code: digits }, "Отправляем код…");
     });
 
-    if (!tg || !tg.initData) {
-      show("Эта страница открывается кнопкой «📷 Сканировать» в боте кофейни.", true);
-      form.querySelectorAll("input, button").forEach(function (el) { el.disabled = true; });
-    } else {
-      tg.ready();
-      tg.expand();
-      document.getElementById("env").textContent = "Telegram · " + tg.platform + " · " + tg.version;
-      const canScan = MOBILE.indexOf(tg.platform) !== -1 && tg.isVersionAtLeast("6.4");
-      if (canScan) {
-        scanBtn.hidden = false;
-        scanBtn.addEventListener("click", scan);
+    document.getElementById("sendDiag").addEventListener("click", function () {
+      send({ diag: true }, "Отправляем диагностику…");
+    });
+
+    // ----------------------------------------------------------- запуск
+
+    function start() {
+      note("страница v" + PAGE_VERSION + " загружена");
+      if (!tg) {
+        mode = "no-telegram";
+        reason = "скрипт telegram-web-app.js не загрузился";
+      } else if (tg.platform === "unknown" && !tg.initData) {
+        // Важно: при запуске с кнопки клавиатуры initData пустой — это норма,
+        // поэтому «вне Telegram» определяем только по отсутствию платформы.
+        mode = "no-telegram";
+        reason = "страница открыта не из Telegram";
+      } else if (DESKTOP.indexOf(tg.platform) !== -1) {
+        mode = "manual";
+        reason = "у клиента " + tg.platform + " нет камеры-сканера";
+      } else {
+        mode = "camera";
+        reason = "клиент " + tg.platform;
+      }
+      note("режим: " + mode + " (" + reason + ")");
+
+      if (tg) {
+        tg.ready();
+        tg.expand();
+        document.getElementById("env").textContent =
+          "Telegram · " + tg.platform + " · " + tg.version + " · диагностика ▸";
         tg.onEvent("scanQrPopupClosed", function () {
+          note("событие scanQrPopupClosed");
           if (!sent) show("Сканер закрыт. Нажмите «Сканировать» или введите 6 цифр.");
         });
-        scan();
-      } else {
+        tg.onEvent("qrTextReceived", function (e) {
+          note("событие qrTextReceived: " + String(e && e.data).slice(0, 60));
+        });
+      }
+
+      if (mode === "no-telegram") {
+        show("Эта страница открывается кнопкой «📷 Сканировать» в боте кофейни.", true);
+        form.querySelectorAll("input, button").forEach(function (el) { el.disabled = true; });
+        document.getElementById("sendDiag").disabled = true;
+      } else if (mode === "manual") {
         show("На компьютере камера Telegram не работает — сканируйте с телефона. " +
              "Здесь можно ввести 6 цифр с карты гостя.");
         form.querySelector("label").textContent = "6 цифр «Код вручную» под QR-кодом гостя";
         input.focus();
+      } else {
+        scanBtn.hidden = false;
+        scanBtn.addEventListener("click", scan);
+        scan();
       }
+      renderDebug();
     }
+
+    start();
   </script>
 </body>
 </html>
